@@ -7,7 +7,8 @@ import { useState, useRef, useEffect } from "react";
 import { Send, Loader2 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 
-type Message = { role: "user" | "assistant"; content: string };
+type Citation = { citation: string; title: string; url: string };
+type Message = { role: "user" | "assistant"; content: string; citations?: Citation[] };
 
 const OPENING_MESSAGE =
   "Hi, I'm Leroy, your lease dispute assistant. I know Illinois tenant law and Champaign-Urbana housing inside out. Tell me what's going on with your lease or landlord and I'll help you figure out your options and exactly what to say.";
@@ -45,7 +46,11 @@ export function DisputeChat({
       const data = await res.json();
       setMessages((prev) => [
         ...prev,
-        { role: "assistant", content: data.reply ?? data.error ?? "Something went wrong." },
+        {
+          role: "assistant",
+          content: data.reply ?? data.error ?? "Something went wrong.",
+          citations: data.citations,
+        },
       ]);
     } catch {
       setMessages((prev) => [
@@ -81,7 +86,7 @@ export function DisputeChat({
 
         {messages.map((m, i) =>
           m.role === "assistant" ? (
-            <AssistantBubble key={i} content={m.content} />
+            <AssistantBubble key={i} content={m.content} citations={m.citations} />
           ) : (
             <UserBubble key={i} content={m.content} />
           )
@@ -129,9 +134,9 @@ export function DisputeChat({
           <a href="https://illinoislegalaid.org" target="_blank" rel="noopener noreferrer" className="underline">
             Land of Lincoln Legal Aid
           </a>{" "}
-          or the{" "}
-          <a href="https://tenant.illinois.edu" target="_blank" rel="noopener noreferrer" className="underline">
-            UIUC Tenant Union
+          or{" "}
+          <a href="https://occl.illinois.edu" target="_blank" rel="noopener noreferrer" className="underline">
+            UIUC Off-Campus Community Living
           </a>.
         </p>
       </div>
@@ -147,7 +152,7 @@ function Avatar() {
   );
 }
 
-function AssistantBubble({ content }: { content: string }) {
+function AssistantBubble({ content, citations }: { content: string; citations?: Citation[] }) {
   return (
     <div className="flex gap-3 max-w-3xl mx-auto w-full">
       <Avatar />
@@ -175,6 +180,23 @@ function AssistantBubble({ content }: { content: string }) {
         >
           {content}
         </ReactMarkdown>
+        {citations && citations.length > 0 && (
+          <div className="mt-2 pt-2 border-t border-gray-100 flex flex-wrap gap-1.5">
+            <span className="text-xs text-gray-400">Law consulted:</span>
+            {citations.map((c) => (
+              <a
+                key={c.citation}
+                href={c.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={c.title}
+                className="text-xs bg-green-50 text-green-800 border border-green-100 rounded-full px-2 py-0.5 hover:bg-green-100 no-underline"
+              >
+                {c.citation}
+              </a>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

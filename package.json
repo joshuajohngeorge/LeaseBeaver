@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "ingest:legal": "node --env-file=.env.local scripts/ingest-legal-corpus.ts",
+    "eval:rag": "node --env-file=.env.local scripts/eval-rag.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.109.0",

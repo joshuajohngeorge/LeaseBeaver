@@ -1,19 +1,40 @@
 // POST /api/analyze-lease
-// Accepts a PDF upload, extracts text via pdfjs, sends it to Claude for analysis,
-// and saves the result (summary + flagged clauses) to the lease_analyses table.
+// Accepts a PDF upload, extracts text via pdfjs, retrieves Illinois/C-U legal
+// authority relevant to the lease's clause categories (RAG over legal_chunks),
+// sends both to Claude for analysis, and saves the result (summary + flagged
+// clauses with citations) to the lease_analyses table.
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { anthropic, MODEL } from "@/lib/anthropic";
+import { retrieveLegalContextForTopics, groundingInstructions } from "@/lib/legalRetrieval";
+import { enforceRateLimit } from "@/lib/apiGuards";
+import { chunkLeaseText, detectRuleFlags, type ClauseCategory } from "@/lib/leaseIntelligence";
 import { pathToFileURL } from "url";
 import { resolve } from "path";
 
 export const runtime = "nodejs";
+
+const MAX_PDF_BYTES = 10 * 1024 * 1024;
+
+// Lease clause categories (from the deterministic rule engine) → retrieval queries.
+const CATEGORY_QUERIES: Partial<Record<ClauseCategory, string>> = {
+  deposit: "security deposit return deductions itemized interest",
+  entry: "landlord entry notice access privacy",
+  maintenance: "habitability repair maintain condition",
+  termination: "termination reletting mitigation abandonment",
+  fees: "late fee charge penalty",
+  renewal: "renewal nonrenewal notice automatic",
+  sublease: "sublease assignment consent",
+  liability: "prohibited lease provisions waiver joint several liability",
+  utilities: "utility service termination landlord",
+};
 
 type AiLeaseFlag = {
   clause: string;
   text: string;
   severity: "high" | "medium" | "low";
   explanation: string;
+  citation?: string;
 };
 
 type AiLeaseAnalysis = {
@@ -31,6 +52,9 @@ function normalizeFlag(flag: Partial<AiLeaseFlag>): AiLeaseFlag {
     text: String(flag.text ?? "").slice(0, 240),
     severity,
     explanation: String(flag.explanation ?? "Review this clause carefully before signing.").slice(0, 500),
+    ...(typeof flag.citation === "string" && flag.citation.trim()
+      ? { citation: flag.citation.trim().slice(0, 120) }
+      : {}),
   };
 }
 
@@ -150,9 +174,19 @@ export async function POST(req: NextRequest) {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
+    if (!(await enforceRateLimit(supabase, "analyze-lease", 5, 600))) {
+      return NextResponse.json(
+        { error: "Too many lease analyses in a short time. Please wait a few minutes and try again." },
+        { status: 429 }
+      );
+    }
+
     const form = await req.formData();
     const file = form.get("file") as File | null;
     if (!file) return NextResponse.json({ error: "No file provided" }, { status: 400 });
+    if (file.size > MAX_PDF_BYTES) {
+      return NextResponse.json({ error: "PDF is too large (max 10 MB)." }, { status: 413 });
+    }
 
     const buffer = await file.arrayBuffer();
 
@@ -174,10 +208,23 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Detect which clause categories this lease touches, then retrieve the
+    // legal authority for those topics so flags can cite real law.
+    const categories = new Set<ClauseCategory>(
+      detectRuleFlags(chunkLeaseText(text)).map((f) => f.category)
+    );
+    const topicQueries = [
+      "prohibited lease provisions waiver rights", // always relevant when reviewing a lease
+      ...[...categories].map((c) => CATEGORY_QUERIES[c]).filter((q): q is string => !!q),
+    ];
+    const legal = await retrieveLegalContextForTopics(supabase, topicQueries);
+
     const message = await anthropic.messages.create({
       model: MODEL,
       max_tokens: 8192,
       system: `You are a tenant-rights assistant specializing in Champaign-Urbana, Illinois leases.
+
+${legal.contextBlock ? `${legal.contextBlock}\n\n` : ""}${groundingInstructions(legal.chunks.length > 0)}
 
 Return a JSON object with exactly two fields:
 - "summary": a 2-3 sentence plain-English summary of the lease
@@ -186,6 +233,7 @@ Return a JSON object with exactly two fields:
   - "text": the exact problematic excerpt (max 150 chars)
   - "severity": one of "high" | "medium" | "low"
   - "explanation": 1-2 sentences explaining why this is a concern for CU tenants
+  - "citation": OPTIONAL — include ONLY when a clause conflicts with or is limited by a specific authority in the retrieved block above; use its exact citation string (e.g. "765 ILCS 710/1" or "Urbana Code sec. 12.5-10"). Omit this field otherwise. Never invent citations.
 
 Return at most 10 flags, prioritizing the most severe. Respond with ONLY the raw JSON object, no markdown fences.`,
       messages: [{ role: "user", content: `Lease text:\n\n${text.slice(0, 80000)}` }],
@@ -213,7 +261,8 @@ Return at most 10 flags, prioritizing the most severe. Respond with ONLY the raw
 
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
-    return NextResponse.json(analysis);
+    // citations = the legal sources consulted during this analysis (for the UI)
+    return NextResponse.json({ ...analysis, citations: legal.citations });
   } catch (err) {
     console.error("analyze-lease error:", err);
     return NextResponse.json({ error: String(err) }, { status: 500 });

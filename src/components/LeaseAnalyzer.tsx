@@ -12,16 +12,20 @@ type Flag = {
   text: string;
   severity: "high" | "medium" | "low";
   explanation: string;
+  citation?: string;
 };
+
+type Citation = { citation: string; title: string; url: string };
 
 type Analysis = {
   id: string;
   filename: string;
   summary: string;
   flags: Flag[];
+  citations?: Citation[];
 };
 
-type ChatMessage = { role: "user" | "assistant"; content: string };
+type ChatMessage = { role: "user" | "assistant"; content: string; citations?: Citation[] };
 
 export function LeaseAnalyzer() {
   const [dragging, setDragging] = useState(false);
@@ -73,7 +77,7 @@ export function LeaseAnalyzer() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Chat failed");
-      setMessages((prev) => [...prev, { role: "assistant", content: data.reply }]);
+      setMessages((prev) => [...prev, { role: "assistant", content: data.reply, citations: data.citations }]);
     } catch (e) {
       setMessages((prev) => [...prev, { role: "assistant", content: `Error: ${(e as Error).message}` }]);
     } finally {
@@ -138,6 +142,23 @@ export function LeaseAnalyzer() {
           <div className="bg-white rounded-2xl border border-gray-200 p-6">
             <h2 className="font-semibold text-gray-900 mb-2">Summary</h2>
             <p className="text-gray-600 text-sm leading-relaxed">{analysis.summary}</p>
+            {analysis.citations && analysis.citations.length > 0 && (
+              <div className="mt-3 pt-3 border-t border-gray-100 flex flex-wrap gap-1.5 items-center">
+                <span className="text-xs text-gray-400">Law consulted for this analysis:</span>
+                {analysis.citations.map((c) => (
+                  <a
+                    key={c.citation}
+                    href={c.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={c.title}
+                    className="text-xs bg-green-50 text-green-800 border border-green-100 rounded-full px-2 py-0.5 hover:bg-green-100"
+                  >
+                    {c.citation}
+                  </a>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Flags */}
@@ -172,6 +193,11 @@ export function LeaseAnalyzer() {
                           <p className="text-xs text-gray-500 mt-0.5 italic">&ldquo;{flag.text}&rdquo;</p>
                         )}
                         <p className="text-sm text-gray-700 mt-1">{flag.explanation}</p>
+                        {flag.citation && (
+                          <p className="text-xs text-gray-500 mt-1.5 font-medium">
+                            Relevant law: <span className="text-gray-700">{flag.citation}</span>
+                          </p>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -213,6 +239,22 @@ export function LeaseAnalyzer() {
                         </ReactMarkdown>
                       ) : (
                         m.content
+                      )}
+                      {m.role === "assistant" && m.citations && m.citations.length > 0 && (
+                        <div className="mt-1.5 pt-1.5 border-t border-gray-200 flex flex-wrap gap-1">
+                          {m.citations.map((c) => (
+                            <a
+                              key={c.citation}
+                              href={c.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={c.title}
+                              className="text-[11px] bg-white text-green-800 border border-green-100 rounded-full px-1.5 py-0.5 hover:bg-green-50"
+                            >
+                              {c.citation}
+                            </a>
+                          ))}
+                        </div>
                       )}
                     </div>
                   </div>
